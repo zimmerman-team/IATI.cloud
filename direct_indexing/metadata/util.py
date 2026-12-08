@@ -2,7 +2,6 @@ import json
 import logging
 import os
 import shutil
-import urllib
 import zipfile
 
 import requests
@@ -72,9 +71,13 @@ def download_dataset():
 
         # ---- Download and unzip the IATI Datasets ----
         logging.info('download_dataset:: -- Download the actual Dataset')
-        # Download the dataset
-        urlopener = urllib.request.URLopener()
-        urlopener.retrieve(settings.DATASET_URL, dataset_zip_loc)
+        # Download the dataset. requests follows redirects, so the download keeps working if the file moves.
+        # Timeout: 30 seconds to connect, 5 minutes without data before giving up.
+        with requests.get(settings.DATASET_URL, stream=True, timeout=(30, 300)) as response:
+            response.raise_for_status()
+            with open(dataset_zip_loc, 'wb') as dataset_zip_file:
+                for chunk in response.iter_content(chunk_size=1024 * 1024):
+                    dataset_zip_file.write(chunk)
 
         logging.info('download_dataset:: -- Unzip the dataset')
         # Remove any existing previous data
@@ -83,6 +86,6 @@ def download_dataset():
         # Unzip the dataset
         with zipfile.ZipFile(dataset_zip_loc, 'r') as data_zip:
             data_zip.extractall(settings.DATASET_PARENT_PATH)
-    except urllib.error.URLError as e:
+    except requests.exceptions.RequestException as e:
         logging.error(f'download_dataset:: Error downloading dataset, due to {e}')
         raise
