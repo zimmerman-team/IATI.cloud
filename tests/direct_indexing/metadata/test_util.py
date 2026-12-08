@@ -1,5 +1,4 @@
 import json
-import urllib
 import zipfile
 
 import pytest
@@ -10,7 +9,10 @@ from direct_indexing.metadata.util import download_dataset, index, retrieve
 # consts
 SETTINGS_FRESH = 'direct_indexing.metadata.util.settings.FRESH'
 SETTINGS_DATASET_PARENT_PATH = 'direct_indexing.metadata.util.settings.DATASET_PARENT_PATH'
+SETTINGS_DATASET_URL = 'direct_indexing.metadata.util.settings.DATASET_URL'
 TEST_URL = 'https://test.com'
+TEST_DATASET_URL = 'https://test.com/data.zip'
+TEST_MOVED_DATASET_URL = 'https://moved.test.com/data.zip'
 
 
 def test_retrieve(mocker, tmp_path, sample_data, requests_mock):
@@ -62,37 +64,45 @@ def test_index(mocker, tmp_path, sample_data):
     assert (test_dir / 'test.json').exists()
 
 
-def test_download_dataset(mocker, tmp_path):
+def test_download_dataset(mocker, tmp_path, requests_mock):
     # Set up test path
     test_dir = tmp_path / 'test'
     test_dir.mkdir()
     idm_dir = test_dir / 'iati-data-main'
     idm_dir.mkdir()
     mocker.patch(SETTINGS_DATASET_PARENT_PATH, test_dir)
+    mocker.patch(SETTINGS_DATASET_URL, TEST_DATASET_URL)
 
-    # Test that if not settings.FRESH, we return None and no further behaviour occurs
-    mocker.patch("urllib.request.URLopener")
+    # Test that if not settings.FRESH, we return None and nothing is downloaded
     mocker.patch(SETTINGS_FRESH, False)
     ret_val = download_dataset()
     assert ret_val == None  # NOQA: E711
-    assert urllib.request.URLopener.call_count == 0
+    assert requests_mock.call_count == 0
 
-    # mocks and instances
+    # The download follows a redirect to the file's new location
     mocker.patch(SETTINGS_FRESH, True)
-    mocker.patch("urllib.request.URLopener")
+    requests_mock.get(TEST_DATASET_URL, status_code=301, headers={'Location': TEST_MOVED_DATASET_URL})
+    requests_mock.get(TEST_MOVED_DATASET_URL, content=b'zip content')
     mocker.patch('zipfile.ZipFile')
     download_dataset()
 
+    # Assert both the old and the new location were requested
+    assert [r.url for r in requests_mock.request_history] == [TEST_DATASET_URL, TEST_MOVED_DATASET_URL]
+    # Assert the zip was written to disk
+    assert (test_dir / 'iati-data-main.zip').read_bytes() == b'zip content'
     # Assert idm_dir was removed
     assert not idm_dir.exists()
-    # Assert urllib.request.URLopener was called once
-    urllib.request.URLopener.assert_called_once()
     # Assert zipfile.ZipFile was called once
     zipfile.ZipFile.assert_called_once()
 
-    # Assert any urllib errors are raised
-    mocker.patch('urllib.request.URLopener', side_effect=urllib.error.URLError("Test"))
-    with pytest.raises(urllib.error.URLError):
+    # Assert HTTP errors are raised
+    requests_mock.get(TEST_DATASET_URL, status_code=404)
+    with pytest.raises(requests.exceptions.HTTPError):
+        download_dataset()
+
+    # Assert connection errors are raised
+    requests_mock.get(TEST_DATASET_URL, exc=requests.exceptions.ConnectionError)
+    with pytest.raises(requests.exceptions.ConnectionError):
         download_dataset()
 
 
